@@ -24,3 +24,6 @@ dist-ssr
 *.sw?
 reddit1.png
 .env
+
+*.private.json
+.env.*
