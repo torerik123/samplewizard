@@ -12,3 +12,7 @@ The extension has a free plan and a premium plan. The option to download files i
 
 
 ![SampleWizard](https://i.imgur.com/sMkRU9s.png)
+
+## Library storage
+
+See the [R2 migration runbook](docs/library-migration.md) for the local rehearsal, private inventory, copy verification and rollout procedure. Supabase Storage remains the default.
