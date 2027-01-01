@@ -1,31 +1,18 @@
 <template>
 	<div v-if="user?.paid">
-		<v-sheet color="transparent" v-if="!isFetchingFiles && !sortedFiles.length">
+		<v-alert v-if="libraryError || actionError" type="error" density="compact">
+			{{ libraryError || actionError }}
+			<v-btn v-if="libraryError && user.id" @click="fetchUserFiles(user.id)">Retry</v-btn>
+		</v-alert>
+		<v-sheet color="transparent" v-if="user.id && !libraryError && !isFetchingFiles && !sortedFiles.length">
 			<v-card text="You have no saved files." />
 		</v-sheet>
 
-		<v-sheet color="transparent" v-else>
+		<v-sheet color="transparent" v-else-if="user.id">
 
-			<!-- Sorting options  -->
-
-			<!-- <v-row>
-				<v-col cols="auto">
-					<v-radio-group
-						v-model="selectedSortOption"
-						inline
-					>
-					<v-radio
-						v-for="option in sortOptions"
-						:label="option.title"
-						:value="option.value"
-					></v-radio>
-				</v-radio-group>
-				</v-col>
-			</v-row> -->
-			
 			<v-row
 				v-for="file in sortedFiles" 
-				:key="file.name"
+				:key="file.id || file.name"
 				dense
 				no-gutters
 				align="center"
@@ -33,10 +20,12 @@
 			>
 				<v-col>
 					<AudioVisualizer 
-						:src="file.url"
+						:loadAudio="signal => readRecording(user.id, file, signal)"
+						@failed="actionError = playbackError"
+						@played="clearPlaybackError"
 						variant="list"
 						:title="file.name"
-						@delete="deleteFromLibrary(file.name)"
+						@delete="deleteFromLibrary(file)"
 						@download="downloadLibraryFile(file)"
 						:isDeletingFile="showDeleteSpinner(file.name)"
 					/>
@@ -47,7 +36,7 @@
 			<v-row>
 				<v-col>
 					<v-btn 
-						v-if="showLoadMoreBtn"
+						v-if="showLoadMoreBtn && !libraryError"
 						@click="fetchUserFiles(user.id)"
 						text="Load more..."
 						block 
@@ -65,7 +54,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref, type Ref, onMounted, computed, watch } from "vue"
+import { provider, readRecording, removeRecording } from "../composables/library"
+import { ref, computed, onBeforeUnmount, watch } from "vue"
 import LoginOrSignupBtn from "../components/LoginOrSignupBtn.vue"
 
 // Components
@@ -79,7 +69,7 @@ import { storeToRefs } from "pinia"
 import type { File, SortOptions } from "../types/global"
 
 const { 
-	user, 
+	user, libraryError,
 	files,
 	isFetchingFiles,
 	showLoadMoreBtn, 
@@ -88,7 +78,7 @@ const {
 const { fetchUserFiles } = useRootStore() 
 
 const {
-	deleteFile,
+	deleteFile, createWAVBlob,
 } = useUtils()
 
 // Files
@@ -100,22 +90,8 @@ const showDeleteSpinner = (filename) => {
 
 const selectedSortOption = ref<SortOptions>("desc_date")
 
-const sortOptions = ref([{
-	title: "Most recent",
-	value: "desc_date",
-	},
-	{
-		title: "Name (A - Z)",
-		value: "asc_name",
-	},
-	// {
-	// 	title: "Oldest first",
-	// 	value: "asc_date",
-	// },
-])
-
 const sortedFiles = computed(() => {
-	return sortFiles(files.value, selectedSortOption.value)
+	return sortFiles([...files.value], selectedSortOption.value)
 })
 
 const sortFiles = (files: File[], order: SortOptions = "desc_date"): File[] => {
@@ -137,22 +113,63 @@ const sortFiles = (files: File[], order: SortOptions = "desc_date"): File[] => {
 	}
 }
 
-// Download / delete
-const downloadLibraryFile = async (file) => {
-	chrome.downloads.download({
-		url: file.url,
-		filename: file.name,
-	})
+const actionError = ref("")
+const playbackError = "Playback failed. Please retry."
+const clearPlaybackError = () => {
+	if (actionError.value === playbackError) actionError.value = ""
+}
+let controller = new AbortController()
+const clear = () => {
+	controller.abort()
+	controller = new AbortController()
+	actionError.value = ""
+	deletingFiles.value = []
+}
+watch(() => user.value?.id, clear)
+onBeforeUnmount(clear)
+
+const downloadLibraryFile = async (file: File) => {
+	const { signal } = controller
+	actionError.value = ""
+	try {
+		let blob = await readRecording(user.value.id, file, signal)
+		if (file.format === "webm") {
+			const context = new AudioContext()
+			try {
+				blob = createWAVBlob(await context.decodeAudioData(await blob.arrayBuffer()))
+			} finally {
+				await context.close()
+			}
+		}
+		signal.throwIfAborted()
+		const url = URL.createObjectURL(blob)
+		try {
+			await chrome.downloads.download({ url, filename: file.name })
+		} finally {
+			setTimeout(() => URL.revokeObjectURL(url), 60000)
+		}
+	} catch {
+		if (!signal.aborted) actionError.value = "Download failed. Please retry."
+	}
 }
 
-const deleteFromLibrary = async (filename: string) => {
-	if (!deletingFiles.value.includes(filename)) {
-		deletingFiles.value.push(filename)
+const deleteFromLibrary = async (file: File) => {
+	const { signal } = controller
+	if (deletingFiles.value.includes(file.name)) return
+	deletingFiles.value.push(file.name)
+	actionError.value = ""
+	try {
+		if (import.meta.env.VITE_LIBRARY_URL && await provider() !== (file.format ? "r2" : "legacy")) {
+			throw new Error("Library changed")
+		}
+		signal.throwIfAborted()
+		if (file.format) await removeRecording(user.value.id, file.id)
+		else await deleteFile(file.name, user.value.id)
+		if (!signal.aborted) files.value = files.value.filter(item => item !== file)
+	} catch {
+		if (!signal.aborted) actionError.value = "Could not confirm deletion. Please retry."
+	} finally {
+		if (!signal.aborted) deletingFiles.value = deletingFiles.value.filter(name => name !== file.name)
 	}
-
-	deleteFile(filename, user.value.id)
-
-	files.value = files.value.filter(item => item.name !== filename)
-	deletingFiles.value.filter(fileToDelete => fileToDelete !== filename)
 }
 </script>

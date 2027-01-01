@@ -45,6 +45,11 @@ global.chrome = {
 	},
 }
 
+// Browser playback is covered by the isolated extension rehearsal.
+vi.mock("wavesurfer.js", () => ({
+	default: { create: () => ({ on: vi.fn(), destroy: vi.fn() }) },
+}))
+
 // Mock composables
 const useUtilsMock = vi.hoisted(() => {
 	return {
@@ -272,6 +277,22 @@ describe("AppLibrary", () => {
 		)
 	})
 
+	it("waits for the account ID before reporting an empty Library", async () => {
+		const wrapper = mount(AppLibrary, {
+			global: {
+				plugins: [vuetify, createTestingPinia({
+					initialState: { root: { user: { paid: true }, files: [] } },
+				})],
+			},
+		})
+		expect(wrapper.text()).not.toContain("You have no saved files.")
+		expect(wrapper.find("[data-test=loadMoreBtn]").exists()).toBe(false)
+		const store = useRootStore()
+		store.user.id = "user123"
+		await wrapper.vm.$nextTick()
+		expect(wrapper.text()).toContain("You have no saved files.")
+	})
+
 	it("Renders the AudioVisualizer for each file in sortedFiles", async () => {
 		// Mount the component
 		const wrapper = mount(AppLibrary, {
@@ -293,7 +314,7 @@ describe("AppLibrary", () => {
 										created_at: new Date(),
 									},
 								],
-								user: { paid: true }, // Mock user as paid for rendering the files
+								user: { id: "user123", paid: true },
 								isFetchingFiles: false,
 								showLoadMoreBtn: false,
 							},
@@ -362,6 +383,7 @@ describe("AppLibrary", () => {
 		const wrapper = mount(AppLibrary, {
 			global: {
 				plugins: [
+					vuetify,
 					createTestingPinia({
 						initialState: {
 							root: {
@@ -388,7 +410,7 @@ describe("AppLibrary", () => {
 					createTestingPinia({
 						initialState: {
 							root: {
-								user: { paid: true },
+								user: { id: "user123", paid: true },
 								showLoadMoreBtn: true,
 								isFetchingFiles: false,
 								files: [
@@ -586,7 +608,7 @@ describe("App.vue", () => {
 		)
 	})
 
-	it.skip("Shows snackbar with success message when file is saved", async () => {
+	it("Shows snackbar with success message when file is saved", async () => {
 		const { uploadFile } = useUtils()
 
 		const wrapper = mount(App, {
@@ -596,7 +618,7 @@ describe("App.vue", () => {
 					createTestingPinia({
 						initialState: {
 							root: {
-								user: { id: "123", email: "test@example.com" },
+								user: { paid: true, id: "123", email: "test@example.com" },
 								files: [],
 							},
 						},
@@ -608,7 +630,7 @@ describe("App.vue", () => {
 		const vm = wrapper.vm as any
 
 		// Mock sampleName and audioSrc to simulate valid input
-		vm.sampleName = "Sample Name"
+		vm.sampleName = "Sample_Name"
 		vm.audioSrc = "sample-audio.mp3"
 		await wrapper.vm.$nextTick()
 
@@ -618,15 +640,10 @@ describe("App.vue", () => {
 		// Wait for the next DOM update cycle to ensure all reactivity is processed
 		await wrapper.vm.$nextTick()
 
-		// Check the console to see where the flow is being blocked
-		console.log("Show Snackbar:", vm.showSnackbar)
-		console.log("Snackbar Text:", vm.snackbarText)
-		console.log("Snackbar Color:", vm.snackbarColor)
-
 		// Ensure uploadFile was called
 		expect(uploadFile).toHaveBeenCalledWith(
 			vm.audioSrc,
-			vm.user.id,
+			"123",
 			vm.sampleName
 		)
 
@@ -636,20 +653,17 @@ describe("App.vue", () => {
 		expect(vm.snackbarColor).toBe("success")
 	})
 
-	it.skip("validates sample name correctly", async () => {
-		const wrapper = mount(App)
-
-		// Set an invalid sample name
-		wrapper.setData({ sampleName: "invalid/name" })
-
-		// Trigger form validation
-		await wrapper.vm.$refs.form.validate()
-
-		// Check for validation error message
-		const textField = wrapper.find("v-text-field")
-		expect(textField.props().errorMessages).toContain(
-			"Invalid characters in name."
-		)
+	it("validates sample name correctly", async () => {
+		const wrapper = mount(App, {
+			global: { plugins: [vuetify, createTestingPinia({})] },
+		})
+		const vm = wrapper.vm as any
+		vm.sampleName = "invalid/name"
+		vm.audioSrc = webmSrc
+		await wrapper.vm.$nextTick()
+		const result = await vm.form.validate()
+		expect(result.valid).toBe(false)
+		expect(result.errors[0].errorMessages[0]).toContain("Invalid characters in name.")
 	})
 })
 

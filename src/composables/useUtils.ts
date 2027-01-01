@@ -1,59 +1,9 @@
 import { ref, type Ref } from "vue"
 import { supabase } from "../../supabase/client"
-import { type File } from "../types/global"
-import { useRootStore } from "../stores/root"
-import { storeToRefs } from "pinia"
 
 export const useUtils = () => {
 	const isTranscodingAudio: Ref<boolean> = ref(false)
 	const highlightColor: Ref<string> = ref("#e255a1")
-
-	const getFile = async (pathName: string) : Promise<File | false> => {
-		if (!pathName) {
-			console.error("Missing params PATHNAME")
-			return false
-		}
-
-		try {
-			// Check store for existing file
-			const filename = pathName.split("/").at(-1)
-			const { files } = storeToRefs(useRootStore())
-
-			const fileExists = files.value.find(
-				(item) => item.name === filename
-			)
-
-			if (fileExists) {
-				return fileExists
-			}
-
-			// Create signed url
-			const { data: signedUrlData, error: signedUrlError } =
-				await supabase.storage
-					.from("uploaded_files")
-					.createSignedUrls([pathName], 60)
-
-			if (signedUrlError) {
-				console.error("Error generating signed URL", signedUrlError)
-				return
-			}
-
-			const signedUrl = signedUrlData[0].signedUrl
-
-			const newFile: File = {
-				created_at: new Date().toISOString(),
-				id: pathName,
-				last_accessed_at: new Date().toISOString(),
-				name: filename,
-				updated_at: new Date().toISOString(),
-				url: signedUrl, 
-			}
-
-			return newFile
-		} catch (error) {
-			console.error("Error getting file.")
-		}
-	}
 
 	interface UploadSuccess {
 		success: boolean
@@ -162,23 +112,24 @@ export const useUtils = () => {
 
 	const deleteFile = async (sampleName: string, uuid: string) => {
 		if (!sampleName || !uuid) {
-			console.error("Missing SAMPLENAME or UUID")
-			return
+			throw new Error("Missing recording or owner")
 		}
 
 		const filePath = `${uuid}/${sampleName}`
 
-		const { error } = await supabase
+		const { data, error } = await supabase
 		.storage
 		.from('uploaded_files')
 		.remove([filePath])
 
 		if (error) {
-			console.log("Error deleting file: ", error)
-			return
+			throw error
 		}
 
-		console.log("Deleted file: ", sampleName)
+		// RLS can reject a delete by returning HTTP 200 with zero affected objects.
+		if (!data?.some(file => file.name === filePath)) {
+			throw new Error("Storage did not confirm deletion")
+		}
 	}
 
 	const transcode = async (
@@ -326,7 +277,6 @@ export const useUtils = () => {
 		base64ToBlob,
 		uploadFile,
 		deleteFile,
-		getFile,
 		createWAVBlob,
 		writeWAVHeader,
 	}

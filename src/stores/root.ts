@@ -1,125 +1,103 @@
+import { provider, listRecordings } from "../composables/library"
 import { defineStore } from "pinia"
 import { ref } from "vue"
 import { ExtPayUser, File } from "../types/global"
 import { supabase } from "../../supabase/client"
-import { SortOptions } from "../types/global"
 
 export const useRootStore = defineStore("root", () => {
-	const user = ref<ExtPayUser>(null)
-	const files = ref<File[]>([])
-	const isFetchingFiles = ref<boolean>(false)
-	const currentOffset = ref<number>(0)
-	const pageLimit = ref<number>(50)
-	const showLoadMoreBtn = ref<boolean>(true)
+  const user = ref<ExtPayUser>(null)
+  const files = ref<File[]>([])
+  const isFetchingFiles = ref<boolean>(false)
+  const currentOffset = ref<number>(0)
+  const pageLimit = ref<number>(50)
+  const showLoadMoreBtn = ref<boolean>(true)
 
-	async function fetchUserFiles(
-		userId: string,
-		sortOptions: SortOptions = "desc_date"
-	): Promise<File[]> {
-		let fetchedFiles = []
+  const backend = ref<"legacy" | "r2" | null>(null)
+  const libraryError = ref("")
+  let cursor: string | undefined
+  let generation = 0
 
-		if (!userId) {
-			console.error("Missing user id")
-			return 
-		}
+  function resetLibrary() {
+    generation++
+    files.value = []
+    backend.value = null
+    currentOffset.value = 0
+    cursor = undefined
+    libraryError.value = ""
+    isFetchingFiles.value = false
+    showLoadMoreBtn.value = true
+  }
 
-		isFetchingFiles.value = true
-		let sortOptionsFetch = {}
+  async function fetchUserFiles(userId: string): Promise<File[]> {
+    if (!userId || user.value?.id !== userId || isFetchingFiles.value) return []
+    const current = generation
+    libraryError.value = ""
+    isFetchingFiles.value = true
+    try {
+      const mode = await provider()
+      if (current !== generation) return []
+      if (backend.value && backend.value !== mode) {
+        resetLibrary()
+        return fetchUserFiles(userId)
+      }
+      backend.value = mode
+      if (mode === "legacy") return await fetchLegacy(userId, current)
+      const page = await listRecordings(userId, cursor)
+      if (current !== generation) return []
+      const seen = new Set(files.value.map((f) => f.id))
+      files.value.push(...page.items.filter((f) => !seen.has(f.id)))
+      cursor = page.cursor ?? undefined
+      showLoadMoreBtn.value = !!cursor
+      return page.items
+    } catch {
+      if (current === generation) libraryError.value = "Library unavailable. Please retry."
+      return []
+    } finally {
+      if (current === generation) isFetchingFiles.value = false
+    }
+  }
 
-		switch (sortOptions) {
-			case "asc_date":
-				// Sort by date ascending
-				sortOptionsFetch = { column: "created_at", order: "asc" }
-				break
-			case "asc_name":
-				// Sort alphabetically ascending
-				sortOptionsFetch = { column: "name", order: "asc" }
-				break
-			case "desc_name":
-				// Sort alphabetically descending
-				sortOptionsFetch = { column: "name", order: "desc" }
-				break
-			default:
-				// Sort by date descending
-				sortOptionsFetch = { column: "created_at", order: "desc" }
-				break
-		}
+  async function fetchLegacy(userId: string, current: number): Promise<File[]> {
+    let fetchedFiles: File[] = []
+    const { data, error } = await supabase.storage.from("uploaded_files").list(userId, {
+      limit: pageLimit.value,
+      offset: currentOffset.value,
+      sortBy: { column: "created_at", order: "desc" },
+    })
 
-		const { data, error } = await supabase.storage
-			.from("uploaded_files")
-			.list(user.value.id, {
-				limit: pageLimit.value,
-				offset: currentOffset.value,
-				sortBy: sortOptionsFetch,
-			})
+    if (current !== generation) return []
+    if (error) throw error
 
-		if (error) {
-			console.error("Error fetching files", error)
-			isFetchingFiles.value = false
-			return fetchedFiles
-		}
+    if (data.length) {
+      // Workaround for placeholder bug - https://github.com/supabase/supabase/issues/9155
+      fetchedFiles = data.filter((file) => file.name !== ".emptyFolderPlaceholder")
 
-		if (data.length) {
-			// Workaround for placeholder bug - https://github.com/supabase/supabase/issues/9155
-			fetchedFiles = data.filter((file) => file.name !== ".emptyFolderPlaceholder")
+      const seen = new Set(files.value.map((file) => file.name))
+      for (const file of fetchedFiles) {
+        if (seen.has(file.name)) continue
+        seen.add(file.name)
+        files.value.push(file)
+      }
 
-			// Create urls
-			const filenames = fetchedFiles.map(
-				(file) => `${user.value.id}/${file.name}`
-			)
+      currentOffset.value = currentOffset.value + pageLimit.value
+    }
 
-			const { data: signedUrls, error: signedUrlsError  } = await supabase.storage
-				.from("uploaded_files")
-				.createSignedUrls(filenames, 60)
+    // Hide load more btn when last file is fetched
+    if (data.length < pageLimit.value) {
+      showLoadMoreBtn.value = false
+    }
 
-			if (signedUrlsError) {
-				isFetchingFiles.value = false
-				console.warn("Could not get URLs")
-				return
-			}
+    return fetchedFiles
+  }
 
-			if (signedUrls && signedUrls.length) {
-				// Add signed URL to files
-				signedUrls.map((el, index) => {
-					fetchedFiles[index] = {
-						...fetchedFiles[index],
-						url: el.signedUrl,
-					}
-				})
-			}
-
-			if (fetchedFiles && fetchedFiles.length) {
-				// Add new files
-				fetchedFiles.map((newFile) => {
-					const fileExists = files.value.find(
-						(existingFile) => existingFile.name === newFile.name
-					)
-
-					if (!fileExists) {
-						files.value.push(newFile)
-					}
-				})
-			}
-
-			currentOffset.value = currentOffset.value + pageLimit.value
-		}
-
-		isFetchingFiles.value = false
-
-		// Hide load more btn when last file is fetched
-		if (data.length < pageLimit.value) {
-			showLoadMoreBtn.value = false
-		}
-
-		return fetchedFiles
-	}
-	
-	return { 
-		user,
-		files,
-		isFetchingFiles,
-		fetchUserFiles,
-		showLoadMoreBtn,
-	 }
+  return {
+    user,
+    backend,
+    libraryError,
+    resetLibrary,
+    files,
+    isFetchingFiles,
+    fetchUserFiles,
+    showLoadMoreBtn,
+  }
 })
-

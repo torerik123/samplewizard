@@ -104,12 +104,13 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, nextTick } from 'vue';
+import { ref, onMounted, onBeforeUnmount } from 'vue';
 import type { Ref } from 'vue';
 import WaveSurfer from 'wavesurfer.js'
 
 interface Props {
-	src: string,
+	src?: string,
+	loadAudio?: (signal: AbortSignal) => Promise<Blob>,
 	waveColor?: string,
 	progressColor?: string,
 	variant?: "single-file" | "list"
@@ -124,41 +125,63 @@ const props = withDefaults(defineProps<Props>(), {
 	isDeletingFile: false,
 })
 
-defineEmits<{
+const emit = defineEmits<{
+  (e: "failed"): void
+  (e: "played"): void
   (e: 'delete'): void
   (e: 'download'): void
 }>()
 
-// Play state
-const wavesurfer: Ref<null | object> = ref(null)
-const isPlaying: Ref<boolean> = ref(false)
+const wavesurfer: Ref<HTMLElement | null> = ref(null)
+const isPlaying = ref(false)
+const controller = new AbortController()
+let player: WaveSurfer | undefined
+let loading = false
+let loaded = false
 
 onMounted(() => {
-	nextTick(() => {
-		if (wavesurfer.value) {
-			wavesurfer.value = WaveSurfer.create({
-				container: wavesurfer.value,
-				height: props.variant === "single-file" ? 80 : 20	,
-				waveColor: props.waveColor,
-				progressColor: props.progressColor,
-				url: props.src,
-				normalize: true,
-			})
-	
-			wavesurfer.value.on('finish', () => {
-				isPlaying.value = false
-			})
-		}
+	if (!wavesurfer.value) return
+	player = WaveSurfer.create({
+		container: wavesurfer.value,
+		height: props.variant === "single-file" ? 80 : 20,
+		waveColor: props.waveColor,
+		progressColor: props.progressColor,
+		url: props.loadAudio ? undefined : props.src,
+		normalize: true,
 	})
+	player.on("finish", () => { isPlaying.value = false })
 })
 
-const togglePlay = (): void => {
+onBeforeUnmount(() => {
+	controller.abort()
+	player?.destroy()
+	player = undefined
+})
+
+const togglePlay = async () => {
+	if (!player || loading) return
 	if (isPlaying.value) {
-		wavesurfer.value.pause()
+		player.pause()
 		isPlaying.value = false
-	} else {
-		wavesurfer.value.play()
+		return
+	}
+	loading = true
+	try {
+		if (props.loadAudio && !loaded) {
+			const blob = await props.loadAudio(controller.signal)
+			controller.signal.throwIfAborted()
+			await player.loadBlob(blob)
+			loaded = true
+		}
+		controller.signal.throwIfAborted()
+		await player.play()
+		controller.signal.throwIfAborted()
 		isPlaying.value = true
+		emit("played")
+	} catch {
+		if (!controller.signal.aborted) emit("failed")
+	} finally {
+		loading = false
 	}
 }
 </script>
