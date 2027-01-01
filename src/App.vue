@@ -194,7 +194,7 @@
 						v-if="user?.paid" 
 						:value="2"
 					>
-						<AppSettings/>
+						<AppSettings :key="user.id"/>
 					</v-window-item>
 				</v-window>	
 			</v-sheet>
@@ -207,6 +207,7 @@
 import { ref, onMounted, computed } from 'vue'
 import type { Ref, } from 'vue'
 import { useUtils } from './composables/useUtils.js';
+import { provider, saveRecording } from "./composables/library"
 import { initSupabase, supabase } from "../supabase/client"
 
 // Components
@@ -229,11 +230,11 @@ import { useAuth } from './composables/useAuth.js'
 // User data + files
 const { 
 	user,
-	files,
+	files, backend, libraryError,
  } = storeToRefs(useRootStore())
 
  const { 
-	fetchUserFiles,
+	fetchUserFiles, resetLibrary,
  } = useRootStore()
 
  const { refreshToken, getUserId} = useAuth()
@@ -243,7 +244,6 @@ const {
 	downloadFile, 
 	isTranscodingAudio, 
 	uploadFile, 
-	getFile,
 } = useUtils()
 
 const showLoginMessage = computed<boolean>(() : boolean => {
@@ -308,19 +308,17 @@ onMounted( async () : Promise<void> => {
 		}
 
 		if (message.type === "user-paid") {
-			console.log("received message!", message)
+			await createSupabaseUser(message.data.email)
 			setUserData(message.data)
-			createSupabaseUser(message.data.email)
 		}
 	})
 })
 
 const createSupabaseUser = async (email) => {
 	try {
-		if (!supabase) {
-			const token = await refreshToken(email)
-			await initSupabase(token)
-		}
+		const token = await refreshToken(email)
+		if (!token) return
+		await initSupabase(token)
 
 		// Check if user exists
 		let { data: existingEmail } = await supabase
@@ -342,25 +340,24 @@ const createSupabaseUser = async (email) => {
 	}
 }
 
+let loginVersion = 0
 const setUserData = async (extpay_user) => {
+	const version = ++loginVersion
+	resetLibrary()
 	user.value = extpay_user
-	const token = await refreshToken(user.value.email)
-
-	// Initialize supabase with JWT 
-	if (token) {
+	selectedAudioFormat.value = extpay_user?.paid ? "WAV" : "WEBM"
+	if (!extpay_user?.paid) return
+	try {
+		const token = await refreshToken(extpay_user.email)
+		if (version !== loginVersion) return
+		if (!token) throw new Error()
 		await initSupabase(token)
-
-		// Set user data
-		const { user_id, settings} = await getUserId(user.value.email)
-		
-		user.value.id = user_id
-		user.value.token = token
-		user.value.settings = settings 
-		
-		if (user.value?.paid) {
-			selectedAudioFormat.value = "WAV"
-			fetchUserFiles(user_id)
-		}
+		const { user_id, settings } = await getUserId(extpay_user.email)
+		if (version !== loginVersion) return
+		user.value = { ...extpay_user, id: user_id, token, settings }
+		await fetchUserFiles(user_id)
+	} catch {
+		if (version === loginVersion) libraryError.value = "Library unavailable. Reopen the extension to retry."
 	}
 }
 
@@ -401,43 +398,46 @@ const isSavingToLibrary = ref<boolean>(false)
 
 const saveToLibrary = async () => {
 	const { valid } = await form.value.validate()
-	console.log("saving - " + sampleName.value)
-
-	if (valid && 
-		user.value && 
-		typeof user.value.email === 'string' && 
-		audioSrc.value
-	) {
-		isSavingToLibrary.value = true   
-		const { data, error } = await uploadFile(audioSrc.value, user.value.id, sampleName.value)
-
-		if (error) {
-			showSnackbar.value = true
-			snackbarColor.value = "error"
-
-			if (error.statusCode === "409") {
-				snackbarText.value = "A file with that name already exists."
-			} else {
-				snackbarText.value = "Upload failed! Please try again later or contact support."
-			}
+	const owner = user.value?.id
+	const source = audioSrc.value
+	const name = sampleName.value
+	if (!valid || !source || isSavingToLibrary.value) return
+	const version = loginVersion
+	isSavingToLibrary.value = true
+	try {
+		if (!owner || !user.value?.paid || (import.meta.env.VITE_LIBRARY_URL && !backend.value)) {
+			throw new Error("Library unavailable. Download locally or try again later.")
+		}
+		// An already open popup may span a server-side freeze or storage switch.
+		if (import.meta.env.VITE_LIBRARY_URL && await provider() !== backend.value) {
+			throw new Error("Library changed. Reopen the extension before saving.")
+		}
+		if (version !== loginVersion) return
+		if (backend.value === "r2") {
+			const file = await saveRecording(owner, name, source)
+			if (version !== loginVersion) return
+			if (!files.value.some(f => f.id === file.id)) files.value.unshift(file)
 		} else {
-			// Success
-			showSnackbar.value = true
-			snackbarColor.value = "success"
-			snackbarText.value = "Saved to library!"
-
-			if (data?.path) {
-				// Fetch new file => add to files
-				const newFile = await getFile(data.path)
-
-				if (newFile) [
-					files.value.push(newFile) 
-				]
+			const { data, error } = await uploadFile(source, owner, name)
+			if (error) throw new Error(String(error.statusCode) === "409"
+				? "A file with that name already exists." : "Upload failed. Please try again later.")
+			if (data?.path && version === loginVersion && !files.value.some(f => f.name === name + ".wav")) {
+				files.value.unshift({
+					id: data.id || data.path,
+					name: name + ".wav",
+					created_at: new Date().toISOString(),
+				})
 			}
-		}		
+		}
+		snackbarColor.value = "success"
+		snackbarText.value = "Saved to library!"
+	} catch (error) {
+		snackbarColor.value = "error"
+		snackbarText.value = error instanceof Error ? error.message : "Save failed. Please retry."
+	} finally {
+		showSnackbar.value = version === loginVersion
 		isSavingToLibrary.value = false
 	}
-	
 }
 
 const getSavedRecordings = async () => {

@@ -24,11 +24,12 @@ export type EmailRow = Tables<"emails">
 export interface File {
 	created_at: string
 	id: string
-	last_accessed_at: string
+	last_accessed_at?: string
 	metadata?: FileMetaData
 	name: string
-	updated_at: string
-	url: string
+	updated_at?: string
+	format?: 'wav' | 'webm'
+	bytes?: number
 }
 
 export interface FileMetaData {

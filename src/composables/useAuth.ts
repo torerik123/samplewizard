@@ -1,4 +1,4 @@
-import { supabase } from "../../supabase/client"
+import { supabase, supabaseUrl } from "../../supabase/client"
 import { parseJwt } from "../../supabase/functions/sign-jwt/jwt.js"
 import { UserSettings } from "../types/global"
 
@@ -33,7 +33,7 @@ export const useAuth = () => {
 		try {
 
 			const response = await fetch(
-				"https://pysnzshgeafotwtersgp.supabase.co/functions/v1/sign-jwt",
+				supabaseUrl + "/functions/v1/sign-jwt",
 				{
 					method: "POST",
 					headers: {
@@ -71,7 +71,7 @@ export const useAuth = () => {
 		// Check logged in users email matches email in JWT payload
 		const decodedToken = parseJwt(samplewizard_jwt)
 
-		if (!samplewizard_jwt || decodedToken.email !== email) {
+		if (!samplewizard_jwt || decodedToken?.email !== email) {
 			console.log("Setting new token.")
 			const newToken = await getJwtToken(email)
 
